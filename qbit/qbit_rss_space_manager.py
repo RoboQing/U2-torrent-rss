@@ -18,11 +18,10 @@ Usage example:
     --qb-url http://127.0.0.1:8080 \
     --qb-user admin \
     --save-path /downloads \
-    --buffer 10G \
     --dry-run
 
 Run for real:
-  python3 qbit_rss_space_manager.py --save-path /downloads --buffer 10G --yes
+  python3 qbit_rss_space_manager.py --save-path /downloads --yes
 """
 
 from __future__ import annotations
@@ -70,6 +69,16 @@ class PeerStats:
 
 
 @dataclass
+class AllocatedCapacityStatus:
+    total_capacity: int
+    allocated_bytes: int
+    reserved_bytes: int
+    new_torrent_size: int
+    available_bytes: int
+    fits: bool
+
+
+@dataclass
 class PreparedAdd:
     item: RssItem
     torrent_name: str
@@ -111,6 +120,16 @@ def parse_size(value: str | int | None) -> int:
         "E": 6, "EB": 6, "EIB": 6,
     }
     return int(num * (1024 ** powers[unit]))
+
+
+def parse_allocation_limit(value: str | int | None) -> int:
+    try:
+        limit = parse_size(value)
+    except Exception as exc:
+        raise ValueError(str(exc)) from exc
+    if limit <= 0:
+        raise ValueError("BUFFER must be set to qBittorrent's maximum allocated capacity, for example 500G.")
+    return limit
 
 
 def human_size(n: int | float) -> str:
@@ -623,15 +642,6 @@ class QBittorrent:
         r.raise_for_status()
 
 
-def get_free_bytes(path: str) -> int:
-    return shutil.disk_usage(path).free
-
-
-def required_space_fits_capacity(path: str, required_free: int) -> tuple[bool, int]:
-    total = shutil.disk_usage(path).total
-    return required_free <= total, total
-
-
 def norm_path(path: str) -> str:
     return os.path.abspath(os.path.expanduser(path))
 
@@ -643,6 +653,47 @@ def is_under(path: str, root: str) -> bool:
         return os.path.commonpath([p, r]) == r
     except Exception:
         return False
+
+
+def torrent_size_bytes(t: dict[str, Any]) -> int:
+    return int(t.get("size") or t.get("total_size") or 0)
+
+
+def torrent_is_in_path(t: dict[str, Any], path: str) -> bool:
+    save_path = str(t.get("save_path") or "")
+    content_path = str(t.get("content_path") or "")
+    return bool((save_path and is_under(save_path, path)) or (content_path and is_under(content_path, path)))
+
+
+def allocated_torrent_bytes(
+    torrents: Iterable[dict[str, Any]],
+    path: str,
+    *,
+    include_all_savepaths: bool = False,
+) -> int:
+    total = 0
+    for torrent in torrents:
+        if include_all_savepaths or torrent_is_in_path(torrent, path):
+            total += torrent_size_bytes(torrent)
+    return total
+
+
+def allocated_capacity_status(
+    *,
+    total_capacity: int,
+    allocated_bytes: int,
+    reserved_bytes: int,
+    new_torrent_size: int,
+) -> AllocatedCapacityStatus:
+    available_bytes = total_capacity - allocated_bytes - reserved_bytes
+    return AllocatedCapacityStatus(
+        total_capacity=total_capacity,
+        allocated_bytes=allocated_bytes,
+        reserved_bytes=reserved_bytes,
+        new_torrent_size=new_torrent_size,
+        available_bytes=available_bytes,
+        fits=new_torrent_size <= available_bytes,
+    )
 
 
 def torrent_finished(t: dict[str, Any]) -> bool:
@@ -677,8 +728,11 @@ def tags_set(tags: str) -> set[str]:
 def clean_until_enough_space(
     qb: QBittorrent,
     path: str,
-    required_free: int,
+    new_torrent_size: int,
     *,
+    total_capacity: int,
+    allocated_bytes: int,
+    reserved_bytes: int,
     dry_run: bool,
     clean_category: str | None,
     clean_all_savepaths: bool,
@@ -686,15 +740,29 @@ def clean_until_enough_space(
     keep_days: int,
     protect_tags: set[str],
     delete_wait: float,
-) -> tuple[bool, list[dict[str, Any]]]:
-    free_now = get_free_bytes(path)
+) -> tuple[bool, list[dict[str, Any]], int]:
     deleted: list[dict[str, Any]] = []
+    status = allocated_capacity_status(
+        total_capacity=total_capacity,
+        allocated_bytes=allocated_bytes,
+        reserved_bytes=reserved_bytes,
+        new_torrent_size=new_torrent_size,
+    )
 
-    if free_now >= required_free:
-        print(f"Space OK: free={human_size(free_now)}, required={human_size(required_free)}")
-        return True, deleted
+    if status.fits:
+        print(
+            "Allocated capacity OK: "
+            f"available={human_size(status.available_bytes)}, required={human_size(new_torrent_size)}, "
+            f"allocated={human_size(allocated_bytes)}, reserved_this_run={human_size(reserved_bytes)}"
+        )
+        return True, deleted, allocated_bytes
 
-    print(f"Need cleanup: free={human_size(free_now)}, required={human_size(required_free)}, deficit={human_size(required_free - free_now)}")
+    print(
+        "Need cleanup: "
+        f"available={human_size(status.available_bytes)}, required={human_size(new_torrent_size)}, "
+        f"deficit={human_size(new_torrent_size - status.available_bytes)}, "
+        f"allocated={human_size(allocated_bytes)}, reserved_this_run={human_size(reserved_bytes)}"
+    )
     torrents = qb.torrents(category=clean_category)
     now = int(time.time())
 
@@ -721,13 +789,12 @@ def clean_until_enough_space(
 
     if not candidates:
         print("No eligible completed torrents found for deletion.")
-        return False, deleted
+        return False, deleted, allocated_bytes
 
-    simulated_free = free_now
     for t in candidates:
         name = str(t.get("name") or "<unnamed>")
         h = str(t.get("hash") or "")
-        size = int(t.get("size") or t.get("total_size") or 0)
+        size = torrent_size_bytes(t)
         ratio = float(t.get("ratio") or 0.0)
         completed_on = int(t.get("completion_on") or 0)
 
@@ -738,17 +805,22 @@ def clean_until_enough_space(
             qb.delete_torrent(h, delete_files=True)
             if delete_wait > 0:
                 time.sleep(delete_wait)
-            free_after = get_free_bytes(path)
-        else:
-            free_after = simulated_free + size
-            simulated_free = free_after
+        allocated_bytes = max(0, allocated_bytes - size)
 
-        print(f"After delete {'simulation' if dry_run else 'actual'}: free={human_size(free_after)}")
-        if free_after >= required_free:
-            return True, deleted
+        status = allocated_capacity_status(
+            total_capacity=total_capacity,
+            allocated_bytes=allocated_bytes,
+            reserved_bytes=reserved_bytes,
+            new_torrent_size=new_torrent_size,
+        )
+        print(
+            f"After delete {'simulation' if dry_run else 'actual'}: "
+            f"available={human_size(status.available_bytes)}, allocated={human_size(allocated_bytes)}"
+        )
+        if status.fits:
+            return True, deleted, allocated_bytes
 
-    final_free = simulated_free if dry_run else get_free_bytes(path)
-    return final_free >= required_free, deleted
+    return status.fits, deleted, allocated_bytes
 
 
 def fetch_url(session: requests.Session, url: str, timeout: int) -> bytes:
@@ -785,7 +857,7 @@ def main() -> int:
     p.add_argument("--qb-user", default=os.environ.get("QB_USER", "admin"), help="qBittorrent WebUI username")
     p.add_argument("--qb-pass", default=os.environ.get("QB_PASSWORD"), help="qBittorrent WebUI password. Prefer env QB_PASSWORD.")
     p.add_argument("--save-path", required=True, help="Download path as seen by qBittorrent and by this script for disk free checks")
-    p.add_argument("--buffer", default="5G", help="Extra free space to keep beyond each torrent size. Default: 5G")
+    p.add_argument("--buffer", default=os.environ.get("BUFFER"), help="Maximum qBittorrent allocated capacity. Example: 500G")
     p.add_argument("--fallback-size", default=None, help="Fallback size for magnet/unknown-size items. Example: 20G. If omitted, unknown-size items are skipped.")
     p.add_argument("--state-file", default=str(default_state), help="JSON file storing already processed RSS entries")
     p.add_argument("--max-items", type=int, default=10, help="Max new RSS items to process per run")
@@ -828,7 +900,11 @@ def main() -> int:
         eprint(f"--save-path does not exist or is not a directory on this machine: {save_path}")
         return 2
 
-    buffer_bytes = parse_size(args.buffer)
+    try:
+        capacity_limit = parse_allocation_limit(args.buffer)
+    except ValueError as exc:
+        eprint(str(exc))
+        return 2
     fallback_size = parse_size(args.fallback_size) if args.fallback_size else None
     state_path = Path(args.state_file).expanduser()
     state_existed = state_path.exists()
@@ -891,7 +967,19 @@ def main() -> int:
         else:
             print(f"qBittorrent category ready: {args.category}")
 
-    existing_hashes = existing_torrent_hashes(qb.torrents())
+    current_torrents = qb.torrents()
+    existing_hashes = existing_torrent_hashes(current_torrents)
+    allocated_bytes = allocated_torrent_bytes(
+        current_torrents,
+        save_path,
+        include_all_savepaths=args.clean_all_savepaths,
+    )
+    reserved_bytes = 0
+    print(
+        "Allocated capacity baseline: "
+        f"limit={human_size(capacity_limit)}, allocated={human_size(allocated_bytes)}, "
+        f"available={human_size(capacity_limit - allocated_bytes)}"
+    )
     auto_tmm: bool | None
     if args.auto_tmm is None:
         auto_tmm = None
@@ -929,19 +1017,21 @@ def main() -> int:
             changed_state = True
             continue
 
-        required_free = int(prepared.torrent_size or 0) + buffer_bytes
-        fits_capacity, total_capacity = required_space_fits_capacity(save_path, required_free)
-        if not fits_capacity:
+        new_torrent_size = int(prepared.torrent_size or 0)
+        if new_torrent_size > capacity_limit:
             print(
-                f"Skip add: required free space {human_size(required_free)} exceeds "
-                f"filesystem capacity {human_size(total_capacity)}; no cleanup attempted."
+                f"Skip add: torrent size {human_size(new_torrent_size)} exceeds "
+                f"qBittorrent allocation limit {human_size(capacity_limit)}; no cleanup attempted."
             )
             continue
 
-        ok, deleted = clean_until_enough_space(
+        ok, deleted, allocated_bytes = clean_until_enough_space(
             qb,
             save_path,
-            required_free,
+            new_torrent_size,
+            total_capacity=capacity_limit,
+            allocated_bytes=allocated_bytes,
+            reserved_bytes=reserved_bytes,
             dry_run=args.dry_run,
             clean_category=args.clean_category,
             clean_all_savepaths=args.clean_all_savepaths,
@@ -951,7 +1041,7 @@ def main() -> int:
             delete_wait=args.delete_wait,
         )
         if not ok:
-            print(f"Skip add: still not enough space for {prepared.torrent_name}. Required free={human_size(required_free)}")
+            print(f"Skip add: still not enough allocated capacity for {prepared.torrent_name}. Required={human_size(new_torrent_size)}")
             continue
 
         if args.dry_run:
@@ -981,6 +1071,8 @@ def main() -> int:
             changed_state = True
             if prepared.info_hash:
                 existing_hashes.add(prepared.info_hash.lower())
+        reserved_bytes += new_torrent_size
+        print(f"Reserved this run: {human_size(reserved_bytes)}")
 
     if changed_state and not args.dry_run:
         state["seen"] = sorted(seen)

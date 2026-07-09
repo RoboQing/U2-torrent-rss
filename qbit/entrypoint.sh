@@ -40,7 +40,7 @@ run_once() {
     --qb-user "${QB_USER:-admin}" \
     --qb-pass "${QB_PASSWORD}" \
     --save-path "${SAVE_PATH:-/downloads}" \
-    --buffer "${BUFFER:-5G}" \
+    --buffer "${BUFFER:-}" \
     --state-file "${STATE_FILE:-/state/seen.json}" \
     --max-items "${MAX_ITEMS:-10}" \
     --category "$torrent_category" \

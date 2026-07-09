@@ -39,6 +39,7 @@ QB_USER=admin
 QB_PASSWORD=
 SAVE_PATH=/downloads
 QBIT_DOWNLOAD_PATH=./downloads
+BUFFER=
 PEER_FILTER_ENABLED=true
 MAX_SEEDER_NUM=4
 MIN_LEECH_SEED_RATIO=2.0
@@ -73,13 +74,13 @@ The qbit service processes one RSS source per interval, saves the next index in 
 
 ## Oversized Torrent Safety
 
-Before deleting anything, the qbit service checks:
+Before adding anything, the qbit service counts the total size qBittorrent has already allocated under `SAVE_PATH`, including downloading, completed, seeding, and paused torrents. It also tracks torrents already accepted during the current RSS run. `BUFFER` is the maximum total capacity qBittorrent is allowed to allocate; it must be set explicitly:
 
 ```text
-torrent_size + BUFFER <= total capacity of SAVE_PATH filesystem
+allocated_qbit_size + reserved_this_run + new_torrent_size <= BUFFER
 ```
 
-If a torrent needs more space than the filesystem can ever provide, it is skipped and no cleanup is attempted.
+If this does not fit, qbit may delete eligible completed torrents according to the cleanup rules, subtract their sizes from the allocated total, and check again. If a torrent is larger than `BUFFER`, it is skipped and no cleanup is attempted.
 
 Before space checks and cleanup, qbit also compares the new torrent infohash with existing qBittorrent torrents. If the torrent already exists, the RSS item is marked as seen and skipped, so a duplicate large torrent will not trigger deletion.
 
@@ -94,6 +95,7 @@ Before space checks and cleanup, qbit also compares the new torrent infohash wit
 | `QB_USER` | `admin` | qBittorrent WebUI username. |
 | `SAVE_PATH` | `/downloads` | Download path used for free-space checks and passed to qBittorrent for new torrents. |
 | `QBIT_DOWNLOAD_PATH` | `./downloads` | Host download directory mounted to `/downloads` by `docker-compose.yml`. Set this to the same host directory qBittorrent uses. |
+| `BUFFER` | Required, no default | Maximum total capacity qBittorrent may allocate under `SAVE_PATH`, such as `500G` or `1.5T`. |
 | `RSS_INTERVAL_SECONDS` | `600` | Seconds to wait between qbit RSS runs. Must be a positive integer. |
 | `STATE_FILE` | `/state/seen.json` | JSON file storing processed RSS entries and the next RSS source index. |
 | `MAX_ITEMS` | `10` | Maximum new RSS items to process per run. |
@@ -103,7 +105,6 @@ Before space checks and cleanup, qbit also compares the new torrent infohash wit
 | `PEER_FILTER_ENABLED` | `true` | When true, qbit tries to fetch U2 details pages for every RSS item and skips items by seeder/leecher policy when stats are available. |
 | `MAX_SEEDER_NUM` | `4` | Skip items with more than this many seeders when peer filtering is enabled. Use `-1` to disable this rule. |
 | `MIN_LEECH_SEED_RATIO` | `2.0` | Skip items whose leecher/seeder ratio is below this value when peer filtering is enabled. Use `0` to disable this rule. |
-| `BUFFER` | `5G` | Extra free space to keep beyond the size of the torrent being added. Supports values like `500M`, `5G`, `1.5T`. |
 | `FALLBACK_SIZE` | Unset | Conservative size to assume for magnet links or torrents whose size cannot be parsed. If unset, unknown-size items are skipped. |
 | `TORRENT_CATEGORY` | `rss` | qBittorrent category assigned to newly added torrents. The qbit service creates it automatically if missing. |
 | `CATEGORY` | Unset | Backward-compatible alias for `TORRENT_CATEGORY`; only used when `TORRENT_CATEGORY` is unset. Prefer `TORRENT_CATEGORY`. |
