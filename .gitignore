@@ -1,0 +1,34 @@
+# Local secrets and machine-specific config
+.env
+.env.*
+!.env.example
+
+# Runtime state
+state/
+*.log
+
+# Python cache and virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.python-version
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build/package artifacts
+build/
+dist/
+*.egg-info/
+*.zip
+*.tar
+*.tar.gz
+
+# Editor and OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

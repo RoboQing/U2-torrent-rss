@@ -1,0 +1,18 @@
+services:
+  qbit-rss-space-manager:
+    build: .
+    container_name: qbit-rss-space-manager
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # IMPORTANT: this path must be the same path qBittorrent uses for saving torrents.
+      # Replace the left side with your host download directory.
+      - ./downloads:/downloads
+      - ./state:/state
+    extra_hosts:
+      # Allows the container to reach qBittorrent WebUI on the Docker host via host.docker.internal.
+      - "host.docker.internal:host-gateway"
+      - "dmhy.org=104.25.27.31"
+      - "u2.dmhy.org=104.25.27.31"
+
