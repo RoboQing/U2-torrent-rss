@@ -79,7 +79,7 @@ services:
     volumes:
       # IMPORTANT: this path must be the same path qBittorrent uses for saving torrents.
       # Replace the left side with your host download directory.
-      - ./downloads:/downloads
+      - ${QBIT_DOWNLOAD_PATH:-./downloads}:/downloads
       - ./state:/state
     extra_hosts:
       # Allows the container to reach qBittorrent WebUI on the Docker host via host.docker.internal.

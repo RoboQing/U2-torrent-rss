@@ -24,7 +24,7 @@ U2 magic promotions -> u2-catchmagic-rss /rss.xml -> qbit-rss-space-manager -> q
 ```bash
 cp .env.example .env
 # edit .env and fill QB_PASSWORD, QB_RSS_URL if needed, and U2_COOKIE when CATCH_MAGIC=True
-# edit docker-compose.yml and mount the same download path qBittorrent uses
+# set QBIT_DOWNLOAD_PATH to the same host download directory qBittorrent uses
 
 docker compose up -d --build
 ```
@@ -38,6 +38,7 @@ QB_RSS_URL=
 QB_USER=admin
 QB_PASSWORD=
 SAVE_PATH=/downloads
+QBIT_DOWNLOAD_PATH=./downloads
 STATE_FILE=/state/seen.json
 U2_COOKIE=
 CATCH_MAGIC=True
@@ -47,7 +48,7 @@ Add advanced optional variables to `.env` only when you want to override the def
 
 ## Important Path Rule
 
-`SAVE_PATH` must exist inside the qbit container, and it should match the save path qBittorrent sees. For example, if qBittorrent saves to `/downloads`, mount the same host download directory to `/downloads` in `docker-compose.yml`.
+`QBIT_DOWNLOAD_PATH` is the host directory mounted into the qbit container, and `SAVE_PATH` is the path inside the container that qBittorrent also sees. By default, Compose mounts `./downloads` to `/downloads`, so `SAVE_PATH=/downloads` works without editing `docker-compose.yml`. If qBittorrent uses another host download directory, set `QBIT_DOWNLOAD_PATH` to that host path and keep `SAVE_PATH` aligned with the container path.
 
 ## RSS Sources
 
@@ -89,6 +90,7 @@ Before space checks and cleanup, qbit also compares the new torrent infohash wit
 | `QB_URL` | `http://host.docker.internal:8080` | qBittorrent WebUI base URL reachable from the qbit container. |
 | `QB_USER` | `admin` | qBittorrent WebUI username. |
 | `SAVE_PATH` | `/downloads` | Download path used for free-space checks and passed to qBittorrent for new torrents. |
+| `QBIT_DOWNLOAD_PATH` | `./downloads` | Host download directory mounted to `/downloads` by `docker-compose.yml`. Set this to the same host directory qBittorrent uses. |
 | `RSS_INTERVAL_SECONDS` | `600` | Seconds to wait between qbit RSS runs. Must be a positive integer. |
 | `STATE_FILE` | `/state/seen.json` | JSON file storing processed RSS entries and the next RSS source index. |
 | `MAX_ITEMS` | `10` | Maximum new RSS items to process per run. |
