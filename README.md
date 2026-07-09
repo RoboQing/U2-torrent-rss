@@ -77,6 +77,8 @@ torrent_size + BUFFER <= total capacity of SAVE_PATH filesystem
 
 If a torrent needs more space than the filesystem can ever provide, it is skipped and no cleanup is attempted.
 
+Before space checks and cleanup, qbit also compares the new torrent infohash with existing qBittorrent torrents. If the torrent already exists, the RSS item is marked as seen and skipped, so a duplicate large torrent will not trigger deletion.
+
 ## qbit Environment Variables
 
 | Variable | Default | Meaning |

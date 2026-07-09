@@ -61,6 +61,17 @@ class RssItem:
     published: str = ""
 
 
+@dataclass
+class PreparedAdd:
+    item: RssItem
+    torrent_name: str
+    torrent_size: int | None
+    torrent_bytes: bytes | None
+    filename: str
+    info_hash: str | None = None
+    duplicate: bool = False
+
+
 class BencodeError(ValueError):
     pass
 
@@ -299,6 +310,75 @@ def torrent_info(torrent_bytes: bytes) -> tuple[int, str, str]:
 
     infohash_v1 = hashlib.sha1(bencode(info)).hexdigest()
     return total, name, infohash_v1
+
+
+def existing_torrent_hashes(torrents: Iterable[dict[str, Any]]) -> set[str]:
+    hashes: set[str] = set()
+    for torrent in torrents:
+        torrent_hash = str(torrent.get("hash") or "").strip().lower()
+        if torrent_hash:
+            hashes.add(torrent_hash)
+    return hashes
+
+
+def magnet_info_hash(url: str) -> str | None:
+    if not url.lower().startswith("magnet:"):
+        return None
+    parsed = urlparse(url)
+    for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+        if key.lower() != "xt":
+            continue
+        prefix = "urn:btih:"
+        if value.lower().startswith(prefix):
+            return value[len(prefix):].lower()
+    return None
+
+
+def prepare_rss_item_for_add(
+    *,
+    http: requests.Session | None,
+    item: RssItem,
+    timeout: int,
+    fallback_size: int | None,
+    existing_hashes: set[str],
+) -> PreparedAdd | None:
+    torrent_bytes: bytes | None = None
+    torrent_size: int | None = None
+    torrent_name = item.title
+    filename = "rss-item.torrent"
+    info_hash: str | None = None
+
+    if item.url.startswith("magnet:"):
+        info_hash = magnet_info_hash(item.url)
+        if info_hash and info_hash in existing_hashes:
+            print(f"Skip duplicate: {torrent_name} | infohash={info_hash[:12]}")
+            return PreparedAdd(item, torrent_name, None, None, filename, info_hash=info_hash, duplicate=True)
+        if fallback_size is None:
+            print("Skip: magnet link size is unknown; set --fallback-size to allow conservative cleanup.")
+            return None
+        torrent_size = fallback_size
+        print(f"Magnet item; using fallback size {human_size(torrent_size)}")
+    else:
+        try:
+            if http is None:
+                raise RuntimeError("HTTP session is required for torrent downloads")
+            torrent_bytes = fetch_url(http, item.url, timeout)
+            torrent_size, torrent_name, info_hash = torrent_info(torrent_bytes)
+            if info_hash.lower() in existing_hashes:
+                print(f"Skip duplicate: {torrent_name} | infohash={info_hash[:12]}")
+                return PreparedAdd(item, torrent_name, torrent_size, torrent_bytes, filename, info_hash=info_hash, duplicate=True)
+            filename = re.sub(r"[^A-Za-z0-9._-]+", "_", torrent_name).strip("_")[:180] or "rss-item"
+            if not filename.endswith(".torrent"):
+                filename += ".torrent"
+            print(f"Torrent: {torrent_name} | size={human_size(torrent_size)} | infohash={info_hash[:12]}")
+        except Exception as exc:
+            if fallback_size is None:
+                print(f"Skip: cannot determine torrent size safely ({exc}). Set --fallback-size to override.")
+                return None
+            torrent_size = fallback_size
+            print(f"Could not parse .torrent size; using fallback size {human_size(torrent_size)}")
+
+    return PreparedAdd(item, torrent_name, torrent_size, torrent_bytes, filename, info_hash=info_hash)
 
 
 class QBittorrent:
@@ -643,6 +723,7 @@ def main() -> int:
     except Exception:
         print("Connected to qBittorrent")
 
+    existing_hashes = existing_torrent_hashes(qb.torrents())
     auto_tmm: bool | None
     if args.auto_tmm is None:
         auto_tmm = None
@@ -654,33 +735,21 @@ def main() -> int:
         print("-" * 78)
         print(f"Item: {item.title}")
 
-        torrent_bytes: bytes | None = None
-        torrent_size: int | None = None
-        torrent_name = item.title
-        filename = "rss-item.torrent"
+        prepared = prepare_rss_item_for_add(
+            http=http,
+            item=item,
+            timeout=args.timeout,
+            fallback_size=fallback_size,
+            existing_hashes=existing_hashes,
+        )
+        if prepared is None:
+            continue
+        if prepared.duplicate:
+            seen.add(item.item_id)
+            changed_state = True
+            continue
 
-        if item.url.startswith("magnet:"):
-            if fallback_size is None:
-                print("Skip: magnet link size is unknown; set --fallback-size to allow conservative cleanup.")
-                continue
-            torrent_size = fallback_size
-            print(f"Magnet item; using fallback size {human_size(torrent_size)}")
-        else:
-            try:
-                torrent_bytes = fetch_url(http, item.url, args.timeout)
-                torrent_size, torrent_name, info_hash = torrent_info(torrent_bytes)
-                filename = re.sub(r"[^A-Za-z0-9._-]+", "_", torrent_name).strip("_")[:180] or "rss-item"
-                if not filename.endswith(".torrent"):
-                    filename += ".torrent"
-                print(f"Torrent: {torrent_name} | size={human_size(torrent_size)} | infohash={info_hash[:12]}")
-            except Exception as exc:
-                if fallback_size is None:
-                    print(f"Skip: cannot determine torrent size safely ({exc}). Set --fallback-size to override.")
-                    continue
-                torrent_size = fallback_size
-                print(f"Could not parse .torrent size; using fallback size {human_size(torrent_size)}")
-
-        required_free = int(torrent_size or 0) + buffer_bytes
+        required_free = int(prepared.torrent_size or 0) + buffer_bytes
         fits_capacity, total_capacity = required_space_fits_capacity(save_path, required_free)
         if not fits_capacity:
             print(
@@ -702,16 +771,16 @@ def main() -> int:
             delete_wait=args.delete_wait,
         )
         if not ok:
-            print(f"Skip add: still not enough space for {torrent_name}. Required free={human_size(required_free)}")
+            print(f"Skip add: still not enough space for {prepared.torrent_name}. Required free={human_size(required_free)}")
             continue
 
         if args.dry_run:
-            print(f"DRY RUN: would add torrent: {torrent_name}")
+            print(f"DRY RUN: would add torrent: {prepared.torrent_name}")
         else:
-            if torrent_bytes is not None:
+            if prepared.torrent_bytes is not None:
                 qb.add_torrent_bytes(
-                    torrent_bytes,
-                    filename=filename,
+                    prepared.torrent_bytes,
+                    filename=prepared.filename,
                     save_path=args.save_path,
                     category=args.category,
                     tags=args.tags,
@@ -727,9 +796,11 @@ def main() -> int:
                     paused=args.paused,
                     auto_tmm=auto_tmm,
                 )
-            print(f"Added: {torrent_name}")
+            print(f"Added: {prepared.torrent_name}")
             seen.add(item.item_id)
             changed_state = True
+            if prepared.info_hash:
+                existing_hashes.add(prepared.info_hash.lower())
 
     if changed_state and not args.dry_run:
         state["seen"] = sorted(seen)
