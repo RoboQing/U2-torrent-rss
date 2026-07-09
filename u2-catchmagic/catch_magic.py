@@ -57,6 +57,31 @@ def env_size_filter() -> list[float]:
     return [float(values[0]), float(values[1])]
 
 
+def parse_u2_size_bytes(size_text: str) -> int:
+    normalized = size_text.strip().replace(",", ".").replace("Б", "B").replace("袘", "B")
+    parts = normalized.split()
+    if len(parts) < 2:
+        raise ValueError(f"Invalid U2 size: {size_text!r}")
+    num = float(parts[0])
+    unit = parts[1]
+    powers = {
+        "B": 0,
+        "KiB": 1,
+        "MiB": 2,
+        "GiB": 3,
+        "TiB": 4,
+        "PiB": 5,
+        "KB": 1,
+        "MB": 2,
+        "GB": 3,
+        "TB": 4,
+        "PB": 5,
+    }
+    if unit not in powers:
+        raise ValueError(f"Unsupported U2 size unit: {unit!r}")
+    return int(num * 1024 ** powers[unit])
+
+
 def cookie_config() -> dict[str, str]:
     cookie = os.environ.get("U2_COOKIE", "").strip()
     if not CATCH_MAGIC_ENABLED:
@@ -274,13 +299,21 @@ class CatchMagic:
             magic_id=to_info.get("magic_id", 0),
             tid=tid,
             to_name=to_info["to_name"],
+            enclosure_url=to_info.get("dl_link"),
             length=to_info.get("length", 0),
         )
         self.write_rss()
         logger.info(f"Added to RSS: torrent {tid}, name {to_info['to_name']}")
         self.tid_add_time[tid] = time()
 
-    def _append_rss_item(self, magic_id: int, tid: str, to_name: str, length: int = 0) -> None:
+    def _append_rss_item(
+        self,
+        magic_id: int,
+        tid: str,
+        to_name: str,
+        enclosure_url: str | None = None,
+        length: int = 0,
+    ) -> None:
         guid = f"u2:magic:{magic_id}:tid:{tid}"
         if guid in self.rss_guids:
             return
@@ -289,7 +322,7 @@ class CatchMagic:
             {
                 "title": f"[U2][Magic {magic_id}] {to_name} (tid={tid})",
                 "link": f"https://u2.dmhy.org/details.php?id={tid}",
-                "enclosure": f"https://u2.dmhy.org/download.php?id={tid}&https=1",
+                "enclosure": enclosure_url or f"https://u2.dmhy.org/download.php?id={tid}&https=1",
                 "length": int(length) if length else 0,
                 "guid": guid,
                 "pubDate": datetime.now(pytz.timezone(TZ_NAME)),
@@ -420,6 +453,11 @@ class CatchMagic:
 
         if CAT_FILTER and soup.time.parent.contents[7].strip() not in CAT_FILTER:
             return
+
+        try:
+            to_info["length"] = parse_u2_size_bytes(soup.time.parent.contents[5].strip())
+        except Exception as exc:
+            logger.warning(f"Torrent {tid} | cannot parse size: {exc}")
 
         if SIZE_FILTER and not (SIZE_FILTER[0] <= 0 and SIZE_FILTER[1] == -1):
             size_str = soup.time.parent.contents[5].strip().replace(",", ".").replace("Б", "B")

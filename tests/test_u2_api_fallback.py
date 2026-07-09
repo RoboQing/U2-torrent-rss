@@ -54,6 +54,29 @@ class U2ApiFallbackTest(unittest.TestCase):
 
         self.assertEqual(promotions, catch_magic.api_promotions_from_response({"data": {"promotion": promotions}}))
 
+    def test_parse_u2_size_bytes_handles_binary_units(self) -> None:
+        catch_magic = load_catch_magic_module()
+
+        self.assertEqual(1610612736, catch_magic.parse_u2_size_bytes("1.5 GiB"))
+        self.assertEqual(734003200, catch_magic.parse_u2_size_bytes("700 MiB"))
+
+    def test_rss_item_uses_original_download_link_and_length(self) -> None:
+        catch_magic = load_catch_magic_module()
+        catcher = catch_magic.CatchMagic()
+        download_url = "https://u2.dmhy.org/download.php?id=2&passkey=secret&https=1"
+
+        catcher._append_rss_item(
+            magic_id=1,
+            tid="2",
+            to_name="Known size torrent",
+            enclosure_url=download_url,
+            length=123456789,
+        )
+
+        item = catcher.rss_items[0]
+        self.assertEqual(download_url, item["enclosure"])
+        self.assertEqual(123456789, item["length"])
+
 
 if __name__ == "__main__":
     unittest.main()

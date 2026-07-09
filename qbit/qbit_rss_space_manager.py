@@ -59,6 +59,7 @@ class RssItem:
     title: str
     url: str
     published: str = ""
+    size_hint: int | None = None
 
 
 @dataclass
@@ -201,6 +202,19 @@ def extract_item_url(item: ET.Element) -> str:
     return ""
 
 
+def extract_item_size_hint(item: ET.Element) -> int | None:
+    for child in list(item):
+        local = child.tag.split("}")[-1]
+        if local != "enclosure":
+            continue
+        try:
+            length = int(child.attrib.get("length") or 0)
+        except ValueError:
+            return None
+        return length if length > 0 else None
+    return None
+
+
 def parse_rss(xml_bytes: bytes) -> list[RssItem]:
     root = ET.fromstring(xml_bytes)
     items: list[ET.Element] = []
@@ -220,7 +234,15 @@ def parse_rss(xml_bytes: bytes) -> list[RssItem]:
         url = extract_item_url(item)
         if not url:
             continue
-        parsed.append(RssItem(item_id=stable_item_id(title, url, guid), title=title, url=url, published=published))
+        parsed.append(
+            RssItem(
+                item_id=stable_item_id(title, url, guid),
+                title=title,
+                url=url,
+                published=published,
+                size_hint=extract_item_size_hint(item),
+            )
+        )
     return parsed
 
 
@@ -372,11 +394,16 @@ def prepare_rss_item_for_add(
                 filename += ".torrent"
             print(f"Torrent: {torrent_name} | size={human_size(torrent_size)} | infohash={info_hash[:12]}")
         except Exception as exc:
-            if fallback_size is None:
+            if item.size_hint and item.size_hint > 0:
+                torrent_size = item.size_hint
+                torrent_bytes = None
+                print(f"Could not parse .torrent size ({exc}); using RSS size hint {human_size(torrent_size)}")
+            elif fallback_size is None:
                 print(f"Skip: cannot determine torrent size safely ({exc}). Set --fallback-size to override.")
                 return None
-            torrent_size = fallback_size
-            print(f"Could not parse .torrent size; using fallback size {human_size(torrent_size)}")
+            else:
+                torrent_size = fallback_size
+                print(f"Could not parse .torrent size; using fallback size {human_size(torrent_size)}")
 
     return PreparedAdd(item, torrent_name, torrent_size, torrent_bytes, filename, info_hash=info_hash)
 
