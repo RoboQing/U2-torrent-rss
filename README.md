@@ -97,12 +97,12 @@ Before space checks and cleanup, qbit also compares the new torrent infohash wit
 | `EXCLUDE_REGEX` | Unset | Skip RSS items whose title or URL matches this regex. |
 | `BUFFER` | `5G` | Extra free space to keep beyond the size of the torrent being added. Supports values like `500M`, `5G`, `1.5T`. |
 | `FALLBACK_SIZE` | Unset | Conservative size to assume for magnet links or torrents whose size cannot be parsed. If unset, unknown-size items are skipped. |
-| `TORRENT_CATEGORY` | `rss` | qBittorrent category assigned to newly added torrents. |
+| `TORRENT_CATEGORY` | `rss` | qBittorrent category assigned to newly added torrents. The qbit service creates it automatically if missing. |
 | `CATEGORY` | Unset | Backward-compatible alias for `TORRENT_CATEGORY`; only used when `TORRENT_CATEGORY` is unset. Prefer `TORRENT_CATEGORY`. |
 | `TORRENT_TAGS` | `rss-auto` | Comma-separated tags assigned to newly added torrents. |
 | `PAUSED` | `false` | Add new torrents paused when true. |
 | `AUTO_TMM` | Unset | Set qBittorrent Automatic Torrent Management for added torrents. Valid values: `true` or `false`. |
-| `CLEAN_CATEGORY` | `rss` | Only delete completed torrents from this qBittorrent category. |
+| `CLEAN_CATEGORY` | `rss` | Only delete completed torrents from this qBittorrent category. Keep this aligned with `TORRENT_CATEGORY` unless you intentionally want cleanup to target another category. |
 | `CLEAN_ALL_SAVEPATHS` | `false` | When true, cleanup may delete eligible completed torrents outside `SAVE_PATH`. |
 | `MIN_RATIO` | `0.0` | Only delete completed torrents with ratio greater than or equal to this value. |
 | `KEEP_DAYS` | `0` | Do not delete completed torrents newer than this many days. `0` disables the age protection. |

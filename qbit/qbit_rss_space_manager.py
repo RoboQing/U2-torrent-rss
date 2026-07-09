@@ -415,6 +415,32 @@ class QBittorrent:
         r.raise_for_status()
         return r.json()
 
+    def categories(self) -> dict[str, Any]:
+        r = self.s.get(f"{self.base_url}/api/v2/torrents/categories", timeout=self.timeout)
+        r.raise_for_status()
+        return r.json()
+
+    def create_category(self, category: str, save_path: str = "") -> None:
+        category = category.strip()
+        if not category:
+            return
+        data = {"category": category}
+        if save_path:
+            data["savePath"] = save_path
+        r = self.s.post(f"{self.base_url}/api/v2/torrents/createCategory", data=data, timeout=self.timeout)
+        if getattr(r, "status_code", None) == 409:
+            return
+        r.raise_for_status()
+
+    def ensure_category(self, category: str, save_path: str = "") -> bool:
+        category = category.strip()
+        if not category:
+            return False
+        if category in self.categories():
+            return False
+        self.create_category(category, save_path=save_path)
+        return True
+
     def delete_torrent(self, torrent_hash: str, delete_files: bool = True) -> None:
         r = self.s.post(
             f"{self.base_url}/api/v2/torrents/delete",
@@ -722,6 +748,16 @@ def main() -> int:
         print(f"Connected to qBittorrent {qb.app_version()}")
     except Exception:
         print("Connected to qBittorrent")
+
+    if args.category and not args.dry_run:
+        try:
+            created_category = qb.ensure_category(args.category, save_path=args.save_path)
+        except Exception as exc:
+            raise RuntimeError(f"Cannot ensure qBittorrent category {args.category!r}: {exc}") from exc
+        if created_category:
+            print(f"Created qBittorrent category: {args.category}")
+        else:
+            print(f"qBittorrent category ready: {args.category}")
 
     existing_hashes = existing_torrent_hashes(qb.torrents())
     auto_tmm: bool | None

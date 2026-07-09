@@ -117,6 +117,23 @@ R_ARGS = {
 }
 
 
+class ApiFallbackError(RuntimeError):
+    pass
+
+
+def api_promotions_from_response(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        raise ApiFallbackError(f"U2 API response is not an object: {type(payload).__name__}")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        message = payload.get("message") or payload.get("msg") or payload.get("error") or "missing data"
+        raise ApiFallbackError(f"U2 API response missing data: {message}")
+    promotions = data.get("promotion")
+    if not isinstance(promotions, list):
+        raise ApiFallbackError("U2 API response missing data.promotion list")
+    return promotions
+
+
 class CatchMagic:
     pre_suf = [
         ["时区", "，点击修改。"],
@@ -188,10 +205,10 @@ class CatchMagic:
             raise RuntimeError("U2_UID is required when U2_API_TOKEN is set.")
         r_args = {"timeout": R_ARGS.get("timeout"), "proxies": R_ARGS.get("proxies")}
         params = {"uid": UID, "token": API_TOKEN, "scope": "public", "maximum": 30}
-        pro_list = get("https://u2.kysdm.com/api/v1/promotion", **r_args, params=params).json()["data"]["promotion"]
+        pro_list = api_promotions_from_response(get("https://u2.kysdm.com/api/v1/promotion", **r_args, params=params).json())
         if MAGIC_SELF:
             params["scope"] = "private"
-            private = get("https://u2.kysdm.com/api/v1/promotion", **r_args, params=params).json()["data"]["promotion"]
+            private = api_promotions_from_response(get("https://u2.kysdm.com/api/v1/promotion", **r_args, params=params).json())
             pro_list.extend([data for data in private if data["for_user_id"] == UID])
 
         for pro_data in pro_list:
@@ -216,7 +233,7 @@ class CatchMagic:
             try:
                 yield from self.info_from_api()
             except Exception as exc:
-                logger.exception(exc)
+                logger.warning(f"U2 API unavailable, falling back to page scraping: {exc}")
                 yield from self.info_from_u2()
 
         if self.magic_id_0 != id_0:
