@@ -58,8 +58,15 @@ class RssItem:
     item_id: str
     title: str
     url: str
+    page_url: str = ""
     published: str = ""
     size_hint: int | None = None
+
+
+@dataclass
+class PeerStats:
+    seeders: int
+    leechers: int | None = None
 
 
 @dataclass
@@ -138,6 +145,13 @@ def rss_urls_from_args(values: Iterable[str | None]) -> list[str]:
     return out
 
 
+def env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
 def load_state(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"seen": []}
@@ -202,6 +216,21 @@ def extract_item_url(item: ET.Element) -> str:
     return ""
 
 
+def extract_item_page_url(item: ET.Element) -> str:
+    # Normal RSS <link> is usually the details page, while enclosure is the .torrent URL.
+    url = child_text_any(item, "link")
+    if url:
+        return url
+
+    for child in list(item):
+        local = child.tag.split("}")[-1]
+        href = child.attrib.get("href")
+        if local == "link" and href and child.attrib.get("rel", "") in {"alternate", ""}:
+            return href.strip()
+
+    return ""
+
+
 def extract_item_size_hint(item: ET.Element) -> int | None:
     for child in list(item):
         local = child.tag.split("}")[-1]
@@ -239,11 +268,81 @@ def parse_rss(xml_bytes: bytes) -> list[RssItem]:
                 item_id=stable_item_id(title, url, guid),
                 title=title,
                 url=url,
+                page_url=extract_item_page_url(item),
                 published=published,
                 size_hint=extract_item_size_hint(item),
             )
         )
     return parsed
+
+
+def u2_details_url_for_item(item: RssItem) -> str | None:
+    for candidate in [item.page_url, item.url]:
+        if not candidate:
+            continue
+        parsed = urlparse(candidate)
+        if not parsed.netloc.endswith("u2.dmhy.org"):
+            continue
+        if parsed.path.endswith("/details.php"):
+            return candidate
+        if parsed.path.endswith("/download.php"):
+            torrent_id = ""
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+                if key == "id":
+                    torrent_id = value
+                    break
+            if torrent_id:
+                return urlunparse(parsed._replace(path="/details.php", query=urlencode({"id": torrent_id})))
+    return None
+
+
+def parse_u2_peer_stats(html_bytes: bytes) -> PeerStats | None:
+    text = html_bytes.decode("utf-8", errors="replace")
+    match = re.search(r"<div\b[^>]*\bid=[\"']peercount[\"'][^>]*>(.*?)</div>", text, flags=re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    numbers = [int(value) for value in re.findall(r"\d+", match.group(1))]
+    if not numbers:
+        return None
+    leechers = numbers[1] if len(numbers) > 1 else None
+    return PeerStats(seeders=numbers[0], leechers=leechers)
+
+
+def peer_filter_skip_reason(stats: PeerStats | None, *, max_seeders: int, min_leech_seed_ratio: float) -> str | None:
+    if stats is None:
+        return None
+    if max_seeders >= 0 and stats.seeders > max_seeders:
+        return f"seeders {stats.seeders} > {max_seeders}"
+    if stats.seeders > 0 and stats.leechers is not None and min_leech_seed_ratio > 0:
+        ratio = stats.leechers / stats.seeders
+        if ratio < min_leech_seed_ratio:
+            return f"leecher/seeder ratio {ratio:.2f} < {min_leech_seed_ratio:.2f}"
+    return None
+
+
+def peer_filter_skip_reason_for_item(
+    http: requests.Session,
+    item: RssItem,
+    *,
+    timeout: int,
+    max_seeders: int,
+    min_leech_seed_ratio: float,
+) -> str | None:
+    details_url = u2_details_url_for_item(item)
+    if not details_url:
+        print("Peer filter: no supported details URL; continuing.")
+        return None
+    try:
+        html = fetch_url(http, details_url, timeout)
+        stats = parse_u2_peer_stats(html)
+    except Exception as exc:
+        print(f"Peer filter: cannot fetch peer stats ({exc}); continuing.")
+        return None
+    if stats is None:
+        print("Peer filter: cannot parse peer stats; continuing.")
+        return None
+    print(f"Peer filter: seeders={stats.seeders}, leechers={stats.leechers if stats.leechers is not None else 'unknown'}")
+    return peer_filter_skip_reason(stats, max_seeders=max_seeders, min_leech_seed_ratio=min_leech_seed_ratio)
 
 
 def bdecode(data: bytes) -> Any:
@@ -692,6 +791,10 @@ def main() -> int:
     p.add_argument("--max-items", type=int, default=10, help="Max new RSS items to process per run")
     p.add_argument("--include-regex", help="Only add RSS items whose title/url matches this regex")
     p.add_argument("--exclude-regex", help="Skip RSS items whose title/url matches this regex")
+    p.add_argument("--peer-filter-enabled", action="store_true", default=env_bool("PEER_FILTER_ENABLED", True), help="Skip U2 RSS items by seeder/leecher policy when peer stats can be parsed")
+    p.add_argument("--max-seeders", type=int, default=int(os.environ.get("MAX_SEEDER_NUM", "4")), help="Skip items with more than this many seeders when peer filtering is enabled. Use -1 to disable this rule.")
+    p.add_argument("--min-leech-seed-ratio", type=float, default=float(os.environ.get("MIN_LEECH_SEED_RATIO", "2.0")), help="Skip items whose leecher/seeder ratio is below this value when peer filtering is enabled. Use 0 to disable this rule.")
+    p.add_argument("--u2-cookie", default=os.environ.get("U2_COOKIE", ""), help="Optional U2 nexusphp_u2 cookie used to fetch U2 details pages for peer filtering")
     p.add_argument("--category", default="", help="Category assigned to newly added torrents")
     p.add_argument("--tags", default="rss-auto", help="Comma-separated tags assigned to newly added torrents")
     p.add_argument("--paused", action="store_true", help="Add new torrents paused")
@@ -741,6 +844,8 @@ def main() -> int:
     print(f"RSS source {rss_index + 1}/{len(rss_urls)}")
 
     http = requests.Session()
+    if args.u2_cookie:
+        http.cookies.set("nexusphp_u2", args.u2_cookie)
     print(f"Fetching RSS: {redact_url(rss_url)}")
     rss_xml = fetch_url(http, rss_url, args.timeout)
     items = parse_rss(rss_xml)
@@ -797,6 +902,18 @@ def main() -> int:
     for item in new_items:
         print("-" * 78)
         print(f"Item: {item.title}")
+
+        if args.peer_filter_enabled:
+            skip_reason = peer_filter_skip_reason_for_item(
+                http,
+                item,
+                timeout=args.timeout,
+                max_seeders=args.max_seeders,
+                min_leech_seed_ratio=args.min_leech_seed_ratio,
+            )
+            if skip_reason:
+                print(f"Skip by peer filter: {skip_reason}")
+                continue
 
         prepared = prepare_rss_item_for_add(
             http=http,

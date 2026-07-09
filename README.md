@@ -39,6 +39,9 @@ QB_USER=admin
 QB_PASSWORD=
 SAVE_PATH=/downloads
 QBIT_DOWNLOAD_PATH=./downloads
+PEER_FILTER_ENABLED=true
+MAX_SEEDER_NUM=4
+MIN_LEECH_SEED_RATIO=2.0
 STATE_FILE=/state/seen.json
 U2_COOKIE=
 CATCH_MAGIC=True
@@ -97,6 +100,9 @@ Before space checks and cleanup, qbit also compares the new torrent infohash wit
 | `FIRST_RUN_SKIP_EXISTING` | `true` | On first run with no initialized state, mark current RSS rows as seen without adding them. |
 | `INCLUDE_REGEX` | Unset | Only process RSS items whose title or URL matches this regex. |
 | `EXCLUDE_REGEX` | Unset | Skip RSS items whose title or URL matches this regex. |
+| `PEER_FILTER_ENABLED` | `true` | When true, qbit tries to fetch U2 details pages for every RSS item and skips items by seeder/leecher policy when stats are available. |
+| `MAX_SEEDER_NUM` | `4` | Skip items with more than this many seeders when peer filtering is enabled. Use `-1` to disable this rule. |
+| `MIN_LEECH_SEED_RATIO` | `2.0` | Skip items whose leecher/seeder ratio is below this value when peer filtering is enabled. Use `0` to disable this rule. |
 | `BUFFER` | `5G` | Extra free space to keep beyond the size of the torrent being added. Supports values like `500M`, `5G`, `1.5T`. |
 | `FALLBACK_SIZE` | Unset | Conservative size to assume for magnet links or torrents whose size cannot be parsed. If unset, unknown-size items are skipped. |
 | `TORRENT_CATEGORY` | `rss` | qBittorrent category assigned to newly added torrents. The qbit service creates it automatically if missing. |
