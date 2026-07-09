@@ -1,57 +1,96 @@
 # qbit-rss-space-manager Docker
 
-This Docker wrapper runs `qbit_rss_space_manager.py` in a loop.
-It reads torrent entries from an RSS feed, checks free disk space before adding
-new torrents, and can delete old completed qBittorrent torrents when space is
-not enough.
+This Compose project contains two separate services:
+
+- `u2-catchmagic-rss`: watches U2 magic promotions and exposes an RSS feed.
+- `qbit-rss-space-manager`: reads RSS feeds, checks disk space, safely deletes old completed qBittorrent torrents when needed, and adds new torrents.
+
+The default flow is:
+
+```text
+U2 magic promotions -> u2-catchmagic-rss /rss.xml -> qbit-rss-space-manager -> qBittorrent
+```
 
 ## Files
 
-- `Dockerfile`: builds the Python image.
-- `entrypoint.sh`: converts environment variables into script arguments and loops forever.
-- `docker-compose.yml`: example service definition.
-- `.env.example`: minimal required configuration template.
-- `qbit_rss_space_manager.py`: main RSS/import/cleanup script.
+- `qbit/`: qBittorrent RSS consumer, cleanup logic, and qbit Docker image.
+- `u2-catchmagic/`: U2 CatchMagic RSS producer and U2 Docker image.
+- `docker-compose.yml`: starts both services and wires qbit to the U2 RSS feed when `CATCH_MAGIC=True`.
+- `.env.example`: basic starter configuration template.
+- `README.md`: configuration reference.
 
 ## Usage
 
 ```bash
 cp .env.example .env
-# edit .env and fill QB_RSS_URL / QB_PASSWORD
+# edit .env and fill QB_PASSWORD, QB_RSS_URL if needed, and U2_COOKIE when CATCH_MAGIC=True
 # edit docker-compose.yml and mount the same download path qBittorrent uses
 
 docker compose up -d --build
 ```
 
-The minimal `.env` only needs:
+The starter `.env` looks like this:
 
 ```env
+RSS_INTERVAL_SECONDS=120
+QB_URL=http://host.docker.internal:8080
 QB_RSS_URL=
+QB_USER=admin
 QB_PASSWORD=
+SAVE_PATH=/downloads
+STATE_FILE=/state/seen.json
+U2_COOKIE=
+CATCH_MAGIC=True
 ```
 
-Add optional variables to `.env` only when you want to override the defaults
-listed below.
+Add advanced optional variables to `.env` only when you want to override the defaults listed below.
 
 ## Important Path Rule
 
-`SAVE_PATH` must exist inside this container, and it should match the save path
-qBittorrent sees. For example, if qBittorrent saves to `/downloads`, mount the
-same host download directory to `/downloads` here.
+`SAVE_PATH` must exist inside the qbit container, and it should match the save path qBittorrent sees. For example, if qBittorrent saves to `/downloads`, mount the same host download directory to `/downloads` in `docker-compose.yml`.
 
-## Environment Variables
+## RSS Sources
+
+`QB_RSS_URL` is the user-provided RSS source. When `CATCH_MAGIC=True`, qbit also appends the fixed internal CatchMagic feed:
+
+```text
+http://u2-catchmagic-rss:8787/rss.xml
+```
+
+That means the complete source list is:
+
+```text
+QB_RSS_URL, then http://u2-catchmagic-rss:8787/rss.xml
+```
+
+If `QB_RSS_URL` is empty and `CATCH_MAGIC=True`, only the CatchMagic feed is processed. If `CATCH_MAGIC=False`, `QB_RSS_URL` is required.
+
+The qbit service processes one RSS source per interval, saves the next index in `STATE_FILE`, then sleeps until the next loop. If one source fails during a real run, the index has already advanced, so the next interval tries the next source.
+
+## Oversized Torrent Safety
+
+Before deleting anything, the qbit service checks:
+
+```text
+torrent_size + BUFFER <= total capacity of SAVE_PATH filesystem
+```
+
+If a torrent needs more space than the filesystem can ever provide, it is skipped and no cleanup is attempted.
+
+## qbit Environment Variables
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `QB_RSS_URL` | Required, no default | RSS feed URL. Put passkey/token URLs here instead of in command history. |
 | `QB_PASSWORD` | Required, no default | qBittorrent WebUI password. |
-| `QB_URL` | `http://host.docker.internal:8080` | qBittorrent WebUI base URL reachable from this container. |
+| `CATCH_MAGIC` | `True` | When true, append the fixed internal CatchMagic RSS feed to the qbit RSS source list. |
+| `QB_RSS_URL` | Unset | Optional user RSS feed URL. Required only when `CATCH_MAGIC=False`. |
+| `QB_URL` | `http://host.docker.internal:8080` | qBittorrent WebUI base URL reachable from the qbit container. |
 | `QB_USER` | `admin` | qBittorrent WebUI username. |
 | `SAVE_PATH` | `/downloads` | Download path used for free-space checks and passed to qBittorrent for new torrents. |
-| `RSS_INTERVAL_SECONDS` | `600` | Seconds to wait between RSS refresh runs. Must be a positive integer. |
-| `STATE_FILE` | `/state/seen.json` | JSON file storing RSS entries already processed. Mount `/state` to persist it. |
+| `RSS_INTERVAL_SECONDS` | `600` | Seconds to wait between qbit RSS runs. Must be a positive integer. |
+| `STATE_FILE` | `/state/seen.json` | JSON file storing processed RSS entries and the next RSS source index. |
 | `MAX_ITEMS` | `10` | Maximum new RSS items to process per run. |
-| `FIRST_RUN_SKIP_EXISTING` | `true` | On first run with no state file, mark current RSS rows as seen without adding them. |
+| `FIRST_RUN_SKIP_EXISTING` | `true` | On first run with no initialized state, mark current RSS rows as seen without adding them. |
 | `INCLUDE_REGEX` | Unset | Only process RSS items whose title or URL matches this regex. |
 | `EXCLUDE_REGEX` | Unset | Skip RSS items whose title or URL matches this regex. |
 | `BUFFER` | `5G` | Extra free space to keep beyond the size of the torrent being added. Supports values like `500M`, `5G`, `1.5T`. |
@@ -59,24 +98,56 @@ same host download directory to `/downloads` here.
 | `TORRENT_CATEGORY` | `rss` | qBittorrent category assigned to newly added torrents. |
 | `CATEGORY` | Unset | Backward-compatible alias for `TORRENT_CATEGORY`; only used when `TORRENT_CATEGORY` is unset. Prefer `TORRENT_CATEGORY`. |
 | `TORRENT_TAGS` | `rss-auto` | Comma-separated tags assigned to newly added torrents. |
-| `PAUSED` | `false` | Add new torrents paused when set to `true`, `1`, `yes`, `y`, or `on`. |
+| `PAUSED` | `false` | Add new torrents paused when true. |
 | `AUTO_TMM` | Unset | Set qBittorrent Automatic Torrent Management for added torrents. Valid values: `true` or `false`. |
 | `CLEAN_CATEGORY` | `rss` | Only delete completed torrents from this qBittorrent category. |
-| `CLEAN_ALL_SAVEPATHS` | `false` | When `true`, cleanup may delete eligible completed torrents outside `SAVE_PATH`. |
+| `CLEAN_ALL_SAVEPATHS` | `false` | When true, cleanup may delete eligible completed torrents outside `SAVE_PATH`. |
 | `MIN_RATIO` | `0.0` | Only delete completed torrents with ratio greater than or equal to this value. |
 | `KEEP_DAYS` | `0` | Do not delete completed torrents newer than this many days. `0` disables the age protection. |
 | `PROTECT_TAGS` | Unset | Comma-separated tags that protect torrents from deletion. |
 | `DELETE_WAIT` | `30` | Seconds to wait after each deletion before checking free space again. |
 | `TIMEOUT` | `30` | HTTP timeout in seconds for RSS, torrent downloads, and qBittorrent API calls. |
-| `DRY_RUN` | `false` | When `true`, show what would be added/deleted without changing qBittorrent or the state file. |
+| `DRY_RUN` | `false` | When true, show what would be added/deleted without changing qBittorrent or the qbit state file. |
 
-Boolean variables accept `1`, `true`, `yes`, `y`, or `on` as true values. Any
-other value is treated as false.
+## U2 CatchMagic Environment Variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `U2_COOKIE` | Required when `CATCH_MAGIC=True` | Value of the `nexusphp_u2` cookie. |
+| `U2_API_TOKEN` | Unset | Optional U2 API token for promotion data. Falls back to page scraping if unset or API fails. |
+| `U2_UID` | `0` | U2 user ID. Required when `U2_API_TOKEN` is set. |
+| `U2_INTERVAL` | `120` | Seconds between U2 magic checks. |
+| `U2_TIMEOUT` | `20` | HTTP timeout in seconds for U2 requests. |
+| `U2_PROXY_HTTP` | Unset | HTTP proxy for U2 requests. |
+| `U2_PROXY_HTTPS` | Unset | HTTPS proxy for U2 requests. |
+| `U2_DATA_DIR` | `/data` | Directory for U2 RSS, state, and logs. |
+| `U2_RSS_HTTP_BIND` | `0.0.0.0` | Address the U2 RSS HTTP server binds to inside the container. |
+| `U2_RSS_HTTP_PORT` | `8787` | Container RSS HTTP port. Compose publishes it to the same host port by default. |
+| `U2_RSS_MAX_ITEMS` | `20` | Maximum RSS items retained in the generated feed. |
+| `U2_RSS_TITLE` | `U2 CatchMagic` | RSS channel title. |
+| `U2_RSS_LINK` | `https://u2.dmhy.org/` | RSS channel link. |
+| `U2_RSS_DESCRIPTION` | `Auto-generated RSS feed for qbit-rss-space-manager.` | RSS channel description. |
+| `U2_MAX_SEEDER_NUM` | `5` | Maximum seeder count for normal processing. |
+| `U2_DOWNLOAD_NON_FREE` | `false` | When true, allow non-free torrents. |
+| `U2_MIN_DAY` | `7` | Torrents older than this many days are treated as old. |
+| `U2_DOWNLOAD_OLD` | `true` | Whether old torrents may be emitted into RSS. |
+| `U2_DOWNLOAD_NEW` | `false` | Whether new torrents may be emitted into RSS. |
+| `U2_MAGIC_SELF` | `false` | Whether private magic for your own account may be considered. |
+| `U2_EFFECTIVE_DELAY` | `60` | Seconds before free magic becomes effective that still count as safe to process. |
+| `U2_DOWNLOAD_DEAD_TO` | `false` | Whether dead torrents with zero seeders may be emitted. |
+| `U2_CHECK_PEERLIST` | `false` | Check peer list and skip torrents you are already downloading or seeding. |
+| `U2_DA_QIAO` | `true` | Allow bridge/acceleration magic to bypass the normal max-seeder limit. |
+| `U2_MIN_RE_DL_DAYS` | `0` | Minimum days before re-emitting a torrent you recently downloaded. |
+| `U2_CAT_FILTER` | Unset | Category allow-list, separated by `|`, comma, or newlines. Example: `BDMV,Lossless Music`. |
+| `U2_SIZE_FILTER` | `0,-1` | Torrent size range in GiB as `min,max`; `-1` means no upper limit. |
+| `U2_NAME_FILTER` | Unset | Title substrings to exclude, separated by `|`, comma, or newlines. |
+| `TZ` | `Asia/Shanghai` | Timezone used for logs and RSS timestamps. |
+
+Boolean variables accept `1`, `true`, `yes`, `y`, or `on` as true values. Any other value is treated as false.
 
 ## Test Mode
 
-Set this in `.env` first if you want to inspect behavior without adding or
-deleting torrents:
+Set this in `.env` first if you want to inspect qbit behavior without adding or deleting torrents:
 
 ```env
 DRY_RUN=true

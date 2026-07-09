@@ -112,6 +112,20 @@ def redact_url(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(pairs)))
 
 
+def rss_urls_from_args(values: Iterable[str | None]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if value is None:
+            continue
+        url = value.strip()
+        if not url or url in seen:
+            continue
+        out.append(url)
+        seen.add(url)
+    return out
+
+
 def load_state(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"seen": []}
@@ -381,6 +395,11 @@ def get_free_bytes(path: str) -> int:
     return shutil.disk_usage(path).free
 
 
+def required_space_fits_capacity(path: str, required_free: int) -> tuple[bool, int]:
+    total = shutil.disk_usage(path).total
+    return required_free <= total, total
+
+
 def norm_path(path: str) -> str:
     return os.path.abspath(os.path.expanduser(path))
 
@@ -529,7 +548,7 @@ def main() -> int:
     default_state = Path.home() / ".cache" / "qbit_rss_space_manager" / "seen.json"
 
     p = argparse.ArgumentParser(description="qBittorrent RSS importer with safe free-space cleanup.")
-    p.add_argument("--rss-url", default=os.environ.get("QB_RSS_URL"), help="RSS feed URL. Prefer env QB_RSS_URL because it contains passkey.")
+    p.add_argument("--rss-url", action="append", default=[], help="RSS feed URL. Can be repeated; feeds are processed one per run in order.")
     p.add_argument("--qb-url", default=os.environ.get("QB_URL", "http://127.0.0.1:8080"), help="qBittorrent WebUI URL")
     p.add_argument("--qb-user", default=os.environ.get("QB_USER", "admin"), help="qBittorrent WebUI username")
     p.add_argument("--qb-pass", default=os.environ.get("QB_PASSWORD"), help="qBittorrent WebUI password. Prefer env QB_PASSWORD.")
@@ -557,7 +576,8 @@ def main() -> int:
 
     args = p.parse_args()
 
-    if not args.rss_url:
+    rss_urls = rss_urls_from_args(args.rss_url or [os.environ.get("QB_RSS_URL")])
+    if not rss_urls:
         eprint("Missing --rss-url or env QB_RSS_URL")
         return 2
     if not args.qb_pass:
@@ -575,10 +595,21 @@ def main() -> int:
     buffer_bytes = parse_size(args.buffer)
     fallback_size = parse_size(args.fallback_size) if args.fallback_size else None
     state_path = Path(args.state_file).expanduser()
+    state_existed = state_path.exists()
+    state = load_state(state_path)
+    seen = set(state.get("seen", []))
+    seen_initialized = bool(state.get("seen_initialized") or (state_existed and state.get("seen")))
+
+    rss_index = int(state.get("rss_index") or 0) % len(rss_urls)
+    rss_url = rss_urls[rss_index]
+    state["rss_index"] = (rss_index + 1) % len(rss_urls)
+    if not args.dry_run:
+        save_state(state_path, state)
+    print(f"RSS source {rss_index + 1}/{len(rss_urls)}")
 
     http = requests.Session()
-    print(f"Fetching RSS: {redact_url(args.rss_url)}")
-    rss_xml = fetch_url(http, args.rss_url, args.timeout)
+    print(f"Fetching RSS: {redact_url(rss_url)}")
+    rss_xml = fetch_url(http, rss_url, args.timeout)
     items = parse_rss(rss_xml)
     if not items:
         print("No RSS items found.")
@@ -591,12 +622,9 @@ def main() -> int:
         print("RSS had items, but none matched filters.")
         return 0
 
-    state_existed = state_path.exists()
-    state = load_state(state_path)
-    seen = set(state.get("seen", []))
-
-    if args.first_run_skip_existing and not state_existed:
+    if args.first_run_skip_existing and not seen_initialized:
         state["seen"] = sorted(seen | {item.item_id for item in items})
+        state["seen_initialized"] = True
         if not args.dry_run:
             save_state(state_path, state)
         print(f"First run: marked {len(items)} current RSS rows as seen; no torrents added.")
@@ -653,6 +681,14 @@ def main() -> int:
                 print(f"Could not parse .torrent size; using fallback size {human_size(torrent_size)}")
 
         required_free = int(torrent_size or 0) + buffer_bytes
+        fits_capacity, total_capacity = required_space_fits_capacity(save_path, required_free)
+        if not fits_capacity:
+            print(
+                f"Skip add: required free space {human_size(required_free)} exceeds "
+                f"filesystem capacity {human_size(total_capacity)}; no cleanup attempted."
+            )
+            continue
+
         ok, deleted = clean_until_enough_space(
             qb,
             save_path,
@@ -697,6 +733,7 @@ def main() -> int:
 
     if changed_state and not args.dry_run:
         state["seen"] = sorted(seen)
+        state["seen_initialized"] = True
         save_state(state_path, state)
         print(f"State saved: {state_path}")
     elif args.dry_run:

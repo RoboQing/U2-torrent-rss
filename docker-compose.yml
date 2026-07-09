@@ -1,10 +1,81 @@
 services:
+  u2-catchmagic-rss:
+    build: ./u2-catchmagic
+    container_name: u2-catchmagic-rss
+    restart: unless-stopped
+    environment:
+      CATCH_MAGIC: ${CATCH_MAGIC:-True}
+      U2_COOKIE: ${U2_COOKIE:-}
+      U2_API_TOKEN: ${U2_API_TOKEN:-}
+      U2_UID: ${U2_UID:-0}
+      U2_INTERVAL: ${U2_INTERVAL:-120}
+      U2_TIMEOUT: ${U2_TIMEOUT:-20}
+      U2_PROXY_HTTP: ${U2_PROXY_HTTP:-}
+      U2_PROXY_HTTPS: ${U2_PROXY_HTTPS:-}
+      U2_DATA_DIR: /data
+      U2_RSS_HTTP_BIND: ${U2_RSS_HTTP_BIND:-0.0.0.0}
+      U2_RSS_HTTP_PORT: ${U2_RSS_HTTP_PORT:-8787}
+      U2_RSS_MAX_ITEMS: ${U2_RSS_MAX_ITEMS:-20}
+      U2_RSS_TITLE: ${U2_RSS_TITLE:-U2 CatchMagic}
+      U2_RSS_LINK: ${U2_RSS_LINK:-https://u2.dmhy.org/}
+      U2_RSS_DESCRIPTION: ${U2_RSS_DESCRIPTION:-Auto-generated RSS feed for qbit-rss-space-manager.}
+      U2_MAX_SEEDER_NUM: ${U2_MAX_SEEDER_NUM:-5}
+      U2_DOWNLOAD_NON_FREE: ${U2_DOWNLOAD_NON_FREE:-false}
+      U2_MIN_DAY: ${U2_MIN_DAY:-7}
+      U2_DOWNLOAD_OLD: ${U2_DOWNLOAD_OLD:-true}
+      U2_DOWNLOAD_NEW: ${U2_DOWNLOAD_NEW:-false}
+      U2_MAGIC_SELF: ${U2_MAGIC_SELF:-false}
+      U2_EFFECTIVE_DELAY: ${U2_EFFECTIVE_DELAY:-60}
+      U2_DOWNLOAD_DEAD_TO: ${U2_DOWNLOAD_DEAD_TO:-false}
+      U2_CHECK_PEERLIST: ${U2_CHECK_PEERLIST:-false}
+      U2_DA_QIAO: ${U2_DA_QIAO:-true}
+      U2_MIN_RE_DL_DAYS: ${U2_MIN_RE_DL_DAYS:-0}
+      U2_CAT_FILTER: ${U2_CAT_FILTER:-}
+      U2_SIZE_FILTER: ${U2_SIZE_FILTER:-0,-1}
+      U2_NAME_FILTER: ${U2_NAME_FILTER:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${U2_RSS_HTTP_PORT:-8787}:8787"
+    volumes:
+      - ./u2-state:/data
+    extra_hosts:
+      - "dmhy.org=104.25.27.31"
+      - "u2.dmhy.org=104.25.27.31"
+
   qbit-rss-space-manager:
-    build: .
+    build: ./qbit
     container_name: qbit-rss-space-manager
     restart: unless-stopped
-    env_file:
-      - .env
+    depends_on:
+      - u2-catchmagic-rss
+    environment:
+      QB_PASSWORD: ${QB_PASSWORD}
+      CATCH_MAGIC: ${CATCH_MAGIC:-True}
+      QB_RSS_URL: ${QB_RSS_URL:-}
+      QB_URL: ${QB_URL:-http://host.docker.internal:8080}
+      QB_USER: ${QB_USER:-admin}
+      SAVE_PATH: ${SAVE_PATH:-/downloads}
+      RSS_INTERVAL_SECONDS: ${RSS_INTERVAL_SECONDS:-600}
+      STATE_FILE: ${STATE_FILE:-/state/seen.json}
+      MAX_ITEMS: ${MAX_ITEMS:-10}
+      FIRST_RUN_SKIP_EXISTING: ${FIRST_RUN_SKIP_EXISTING:-true}
+      INCLUDE_REGEX: ${INCLUDE_REGEX:-}
+      EXCLUDE_REGEX: ${EXCLUDE_REGEX:-}
+      BUFFER: ${BUFFER:-5G}
+      FALLBACK_SIZE: ${FALLBACK_SIZE:-}
+      TORRENT_CATEGORY: ${TORRENT_CATEGORY:-rss}
+      CATEGORY: ${CATEGORY:-}
+      TORRENT_TAGS: ${TORRENT_TAGS:-rss-auto}
+      PAUSED: ${PAUSED:-false}
+      AUTO_TMM: ${AUTO_TMM:-}
+      CLEAN_CATEGORY: ${CLEAN_CATEGORY:-rss}
+      CLEAN_ALL_SAVEPATHS: ${CLEAN_ALL_SAVEPATHS:-false}
+      MIN_RATIO: ${MIN_RATIO:-0.0}
+      KEEP_DAYS: ${KEEP_DAYS:-0}
+      PROTECT_TAGS: ${PROTECT_TAGS:-}
+      DELETE_WAIT: ${DELETE_WAIT:-30}
+      TIMEOUT: ${TIMEOUT:-30}
+      DRY_RUN: ${DRY_RUN:-false}
     volumes:
       # IMPORTANT: this path must be the same path qBittorrent uses for saving torrents.
       # Replace the left side with your host download directory.
@@ -15,4 +86,3 @@ services:
       - "host.docker.internal:host-gateway"
       - "dmhy.org=104.25.27.31"
       - "u2.dmhy.org=104.25.27.31"
-

@@ -5,6 +5,7 @@
 
 # Runtime state
 state/
+u2-state/
 *.log
 
 # Python cache and virtualenvs

@@ -19,8 +19,9 @@ add_arg_if_set() {
 }
 
 run_once() {
-  if [ -z "${QB_RSS_URL:-}" ]; then
-    echo "ERROR: QB_RSS_URL is required." >&2
+  catch_magic_rss_url="http://u2-catchmagic-rss:8787/rss.xml"
+  if ! bool_true "${CATCH_MAGIC:-True}" && [ -z "${QB_RSS_URL:-}" ]; then
+    echo "ERROR: QB_RSS_URL is required when CATCH_MAGIC is false." >&2
     return 2
   fi
   if [ -z "${QB_PASSWORD:-}" ]; then
@@ -35,7 +36,6 @@ run_once() {
   clean_category="${CLEAN_CATEGORY:-rss}"
 
   set -- \
-    --rss-url "${QB_RSS_URL}" \
     --qb-url "${QB_URL:-http://host.docker.internal:8080}" \
     --qb-user "${QB_USER:-admin}" \
     --qb-pass "${QB_PASSWORD}" \
@@ -50,6 +50,13 @@ run_once() {
     --keep-days "${KEEP_DAYS:-0}" \
     --delete-wait "${DELETE_WAIT:-30}" \
     --timeout "${TIMEOUT:-30}"
+
+  if [ -n "${QB_RSS_URL:-}" ]; then
+    set -- "$@" --rss-url "${QB_RSS_URL}"
+  fi
+  if bool_true "${CATCH_MAGIC:-True}"; then
+    set -- "$@" --rss-url "$catch_magic_rss_url"
+  fi
 
   if [ -n "${FALLBACK_SIZE:-}" ]; then set -- "$@" --fallback-size "${FALLBACK_SIZE}"; fi
   if [ -n "${INCLUDE_REGEX:-}" ]; then set -- "$@" --include-regex "${INCLUDE_REGEX}"; fi

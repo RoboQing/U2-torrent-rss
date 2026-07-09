@@ -3,6 +3,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     RSS_INTERVAL_SECONDS=600 \
+    CATCH_MAGIC=True \
     QB_URL=http://host.docker.internal:8080 \
     QB_USER=admin \
     SAVE_PATH=/downloads \
