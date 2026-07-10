@@ -659,6 +659,10 @@ def torrent_size_bytes(t: dict[str, Any]) -> int:
     return int(t.get("size") or t.get("total_size") or 0)
 
 
+def get_free_bytes(path: str) -> int:
+    return shutil.disk_usage(path).free
+
+
 def torrent_is_in_path(t: dict[str, Any], path: str) -> bool:
     save_path = str(t.get("save_path") or "")
     content_path = str(t.get("content_path") or "")
@@ -748,23 +752,30 @@ def clean_until_enough_space(
         reserved_bytes=reserved_bytes,
         new_torrent_size=new_torrent_size,
     )
+    free_now = get_free_bytes(path)
+    free_available = free_now - reserved_bytes
+    filesystem_fits = new_torrent_size <= free_available
 
-    if status.fits:
+    if status.fits and filesystem_fits:
         print(
             "Allocated capacity OK: "
             f"available={human_size(status.available_bytes)}, required={human_size(new_torrent_size)}, "
-            f"allocated={human_size(allocated_bytes)}, reserved_this_run={human_size(reserved_bytes)}"
+            f"allocated={human_size(allocated_bytes)}, reserved_this_run={human_size(reserved_bytes)}, "
+            f"free_available={human_size(free_available)}"
         )
         return True, deleted, allocated_bytes
 
     print(
         "Need cleanup: "
         f"available={human_size(status.available_bytes)}, required={human_size(new_torrent_size)}, "
-        f"deficit={human_size(new_torrent_size - status.available_bytes)}, "
+        f"allocation_deficit={human_size(max(0, new_torrent_size - status.available_bytes))}, "
+        f"free_available={human_size(free_available)}, "
+        f"free_deficit={human_size(max(0, new_torrent_size - free_available))}, "
         f"allocated={human_size(allocated_bytes)}, reserved_this_run={human_size(reserved_bytes)}"
     )
     torrents = qb.torrents(category=clean_category)
     now = int(time.time())
+    simulated_free = free_now
 
     candidates: list[dict[str, Any]] = []
     for t in torrents:
@@ -805,6 +816,10 @@ def clean_until_enough_space(
             qb.delete_torrent(h, delete_files=True)
             if delete_wait > 0:
                 time.sleep(delete_wait)
+            free_after = get_free_bytes(path)
+        else:
+            simulated_free += size
+            free_after = simulated_free
         allocated_bytes = max(0, allocated_bytes - size)
 
         status = allocated_capacity_status(
@@ -813,14 +828,17 @@ def clean_until_enough_space(
             reserved_bytes=reserved_bytes,
             new_torrent_size=new_torrent_size,
         )
+        free_available = free_after - reserved_bytes
+        filesystem_fits = new_torrent_size <= free_available
         print(
             f"After delete {'simulation' if dry_run else 'actual'}: "
-            f"available={human_size(status.available_bytes)}, allocated={human_size(allocated_bytes)}"
+            f"available={human_size(status.available_bytes)}, allocated={human_size(allocated_bytes)}, "
+            f"free_available={human_size(free_available)}"
         )
-        if status.fits:
+        if status.fits and filesystem_fits:
             return True, deleted, allocated_bytes
 
-    return status.fits, deleted, allocated_bytes
+    return status.fits and filesystem_fits, deleted, allocated_bytes
 
 
 def fetch_url(session: requests.Session, url: str, timeout: int) -> bytes:
